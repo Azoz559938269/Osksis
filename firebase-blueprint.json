@@ -1,0 +1,60 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "System user with specific roles and school data.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["visitor", "student", "teacher", "admin", "super_admin"] },
+        "serialNumber": { "type": "number", "description": "Permanent sequential number for visitors." },
+        "salary": { "type": "number", "description": "Teacher salary." },
+        "class": { "type": "string", "description": "Class name (e.g., 1st Secondary)." },
+        "section": { "type": "string", "description": "Section name (e.g., Section 1)." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "serialNumber"]
+    },
+    "Grade": {
+      "title": "Grade",
+      "description": "Student grade record for a specific category and period.",
+      "type": "object",
+      "properties": {
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "teacherId": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "category": { "type": "string", "enum": ["homework", "research", "test", "participation"] },
+        "period": { "type": "number", "enum": [1, 2] },
+        "score": { "type": "number" },
+        "maxScore": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["studentId", "teacherId", "category", "period", "score", "maxScore"]
+    },
+    "Counter": {
+      "title": "Counter",
+      "description": "Global counters for sequential IDs.",
+      "type": "object",
+      "properties": {
+        "count": { "type": "number" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profiles and school roles."
+    },
+    "/grades/{gradeId}": {
+      "schema": "Grade",
+      "description": "Student grade records."
+    },
+    "/counters/{counterId}": {
+      "schema": "Counter",
+      "description": "System counters (e.g., user serial numbers)."
+    }
+  }
+}
