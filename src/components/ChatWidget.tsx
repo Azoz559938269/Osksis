@@ -5,6 +5,7 @@ import ReactMarkdown from 'react-markdown';
 import { sendMessage, Message } from '../lib/gemini';
 import { db } from '../lib/firebase';
 import { collection, query, where, getDocs, orderBy, limit } from 'firebase/firestore';
+import { supabase } from '../lib/supabase';
 
 interface ChatWidgetProps {
   user: {
@@ -59,8 +60,51 @@ export default function ChatWidget({ user }: ChatWidgetProps) {
       context += `System Users Summary: ${JSON.stringify(usersSummary)}\n`;
     }
 
-    const response = await sendMessage(input, messages, [], [], context);
-    setMessages(prev => [...prev, { role: 'model', text: response }]);
+    const result = await sendMessage(input, messages, [], [], context, user.role);
+    
+    if (result.functionCalls) {
+      for (const call of result.functionCalls) {
+        try {
+          if (call.name === 'update_user_role') {
+            const { userId, newRole } = call.args;
+            await supabase.from('users').update({ role: newRole }).eq('id', userId);
+          } else if (call.name === 'add_grade') {
+            const { studentId, category, score, maxScore, period } = call.args;
+            await supabase.from('grades').insert({
+              student_id: studentId,
+              teacher_id: user.uid,
+              category,
+              score,
+              max_score: maxScore,
+              period
+            });
+          } else if (call.name === 'add_class') {
+            const { className } = call.args;
+            await supabase.from('classes').insert({ name: className });
+          } else if (call.name === 'add_attendance') {
+            const { studentId, status, date } = call.args;
+            await supabase.from('attendance').insert({
+              student_id: studentId,
+              teacher_id: user.uid,
+              status,
+              date: date || new Date().toISOString().split('T')[0]
+            });
+          } else if (call.name === 'update_button_config') {
+            const { buttonId, role, isVisible, label } = call.args;
+            await supabase.from('buttons_config').upsert({
+              button_id: buttonId,
+              role,
+              is_visible: isVisible,
+              label
+            }, { onConflict: 'button_id,role' });
+          }
+        } catch (err) {
+          console.error('AI Function Execution Error:', err);
+        }
+      }
+    }
+
+    setMessages(prev => [...prev, { role: 'model', text: result.text }]);
     setIsLoading(false);
   };
 

@@ -6,9 +6,9 @@
 import React, { useEffect, useState } from 'react';
 import Dashboard from './components/Dashboard';
 import Auth from './components/Auth';
-import { auth, db, handleFirestoreError, OperationType } from './lib/firebase';
+import { auth } from './lib/firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { supabase } from './lib/supabase';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -29,20 +29,78 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
 
-    const userDocRef = doc(db, 'users', user.uid);
-    const unsubscribeProfile = onSnapshot(userDocRef, (docSnap) => {
-      if (docSnap.exists()) {
-        setProfile(docSnap.data());
-      } else {
-        setProfile(null);
-      }
-      setLoading(false);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.GET, 'users');
-      setLoading(false);
-    });
+    // Initial fetch from Supabase
+    const fetchProfile = async (retries = 3) => {
+      try {
+        const { data, error } = await supabase
+          .from('users')
+          .select('*')
+          .eq('id', user.uid)
+          .single();
 
-    return () => unsubscribeProfile();
+        if (error) {
+          if (retries > 0) {
+            // Wait 1 second and retry
+            setTimeout(() => fetchProfile(retries - 1), 1000);
+            return;
+          }
+          console.error('Error fetching Supabase profile:', error);
+          setProfile(null);
+        } else {
+          // Map Supabase fields to the format expected by the app
+          setProfile({
+            uid: data.id,
+            displayName: data.display_name,
+            role: data.role,
+            email: data.email,
+            serialNumber: data.serial_number,
+            subject: data.subject,
+            assignedClasses: data.assigned_classes,
+            classId: data.class_id
+          });
+        }
+      } catch (err) {
+        console.error('Supabase profile fetch error:', err);
+      } finally {
+        if (retries === 0) setLoading(false);
+      }
+    };
+
+    setLoading(true);
+    fetchProfile();
+
+    // Real-time subscription for profile changes
+    const channel = supabase
+      .channel(`user-profile-${user.uid}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'users',
+          filter: `id=eq.${user.uid}`
+        },
+        (payload) => {
+          const data = payload.new as any;
+          if (data) {
+            setProfile({
+              uid: data.id,
+              displayName: data.display_name,
+              role: data.role,
+              email: data.email,
+              serialNumber: data.serial_number,
+              subject: data.subject,
+              assignedClasses: data.assigned_classes,
+              classId: data.class_id
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, [user]);
 
   if (loading) {

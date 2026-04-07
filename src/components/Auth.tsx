@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import { Mail, Lock, User, LogIn, UserPlus, ShieldCheck, AlertCircle, Loader2 } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType, googleProvider } from '../lib/firebase';
+import { supabase } from '../lib/supabase';
 import { 
   signInWithPopup, 
   signInWithEmailAndPassword, 
@@ -27,7 +28,7 @@ export default function Auth() {
     setError('');
     try {
       const result = await signInWithPopup(auth, googleProvider);
-      await createUserProfile(result.user);
+      await syncUserProfile(result.user, result.user.displayName || '');
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -35,12 +36,13 @@ export default function Auth() {
     }
   };
 
-  const createUserProfile = async (user: any) => {
+  const syncUserProfile = async (user: any, displayName: string) => {
+    // 1. Sync with Firestore (Legacy/Redundancy)
     const userDocRef = doc(db, 'users', user.uid);
     const userDoc = await getDoc(userDocRef);
+    let serialNumber = 0;
 
     if (!userDoc.exists()) {
-      // Use transaction to get sequential serial number
       try {
         await runTransaction(db, async (transaction) => {
           const counterRef = doc(db, 'counters', 'users');
@@ -52,21 +54,51 @@ export default function Auth() {
           }
           
           transaction.set(counterRef, { count: newCount }, { merge: true });
+          serialNumber = newCount;
           
           const role = user.email === SUPER_ADMIN_EMAIL ? 'super_admin' : 'visitor';
           
           transaction.set(userDocRef, {
             uid: user.uid,
             email: user.email,
-            displayName: user.displayName || name,
+            displayName: displayName || user.displayName,
             role: role,
             serialNumber: newCount,
             createdAt: serverTimestamp()
           });
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, 'users');
+        console.error('Firestore sync error:', err);
       }
+    } else {
+      serialNumber = userDoc.data().serialNumber;
+    }
+
+    // 2. Sync with Supabase (New Source of Truth)
+    try {
+      const { data: existingUser } = await supabase
+        .from('users')
+        .select('id')
+        .eq('id', user.uid)
+        .single();
+
+      if (!existingUser) {
+        const role = user.email === SUPER_ADMIN_EMAIL ? 'super_admin' : 'visitor';
+        const { error: sbError } = await supabase
+          .from('users')
+          .insert({
+            id: user.uid,
+            email: user.email,
+            display_name: displayName || user.displayName,
+            role: role,
+            serial_number: serialNumber || undefined
+          });
+        
+        if (sbError) throw sbError;
+      }
+    } catch (err) {
+      console.error('Supabase sync error:', err);
+      // We don't block the UI here, but in production we might want to retry
     }
   };
 
@@ -82,7 +114,7 @@ export default function Auth() {
       } else {
         const userCredential = await createUserWithEmailAndPassword(auth, email, password);
         await updateProfile(userCredential.user, { displayName: name });
-        await createUserProfile(userCredential.user);
+        await syncUserProfile(userCredential.user, name);
         await sendEmailVerification(userCredential.user);
         setMessage('تم إنشاء الحساب بنجاح. يرجى التحقق من بريدك الإلكتروني.');
       }

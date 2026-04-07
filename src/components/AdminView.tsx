@@ -2,24 +2,23 @@ import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Users, ShieldCheck, UserPlus, Trash2, Search, Filter, 
-  Settings, DollarSign, BookOpen, Layers, AlertCircle, CheckCircle, Loader2, X
+  Settings, DollarSign, BookOpen, Layers, AlertCircle, CheckCircle, Loader2, X,
+  Briefcase, GraduationCap
 } from 'lucide-react';
-import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { 
-  collection, query, onSnapshot, doc, updateDoc, 
-  deleteDoc, orderBy, where, serverTimestamp 
-} from 'firebase/firestore';
+import { supabase } from '../lib/supabase';
 
 interface UserProfile {
-  uid: string;
-  displayName: string;
+  id: string;
+  display_name: string;
   email: string;
   role: string;
-  serialNumber: number;
-  salary?: number;
-  class?: string;
-  section?: string;
+  serial_number: number;
+  subject?: string;
+  assigned_classes?: string[];
+  class_id?: string;
 }
+
+const SUPER_ADMIN_EMAIL = 'lucfer9834@gmail.com';
 
 export default function AdminView() {
   const [users, setUsers] = useState<UserProfile[]>([]);
@@ -28,69 +27,101 @@ export default function AdminView() {
   const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
 
   // Edit form state
+  const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState('');
-  const [newSalary, setNewSalary] = useState(0);
-  const [newClass, setNewClass] = useState('');
-  const [newSection, setNewSection] = useState('');
+  const [newSubject, setNewSubject] = useState('');
+  const [newAssignedClasses, setNewAssignedClasses] = useState<string[]>([]);
+  const [newClassId, setNewClassId] = useState('');
   const [isUpdating, setIsUpdating] = useState(false);
 
   useEffect(() => {
-    const usersRef = collection(db, 'users');
-    const q = query(usersRef, orderBy('serialNumber', 'asc'));
+    fetchUsers();
+    
+    // Real-time subscription
+    const channel = supabase
+      .channel('public:users')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'users' }, () => {
+        fetchUsers();
+      })
+      .subscribe();
 
-    return onSnapshot(q, (snapshot) => {
-      const userList = snapshot.docs.map(doc => ({
-        uid: doc.id,
-        ...doc.data()
-      })) as UserProfile[];
-      setUsers(userList);
-      setLoading(false);
-    }, (error) => handleFirestoreError(error, OperationType.LIST, 'users'));
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, []);
+
+  const fetchUsers = async () => {
+    const { data, error } = await supabase
+      .from('users')
+      .select('*')
+      .order('serial_number', { ascending: true });
+    
+    if (error) {
+      console.error('Error fetching users:', error);
+    } else {
+      setUsers(data || []);
+    }
+    setLoading(false);
+  };
 
   const handleUpdateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingUser) return;
 
+    // Protection: Only Super Admin can edit Super Admin
+    // (In a real app, this would be enforced by RLS too)
+    if (editingUser.email === SUPER_ADMIN_EMAIL && newRole !== 'super_admin') {
+      alert('لا يمكن تغيير رتبة الآدمن الأساسي!');
+      return;
+    }
+
     setIsUpdating(true);
     try {
-      const userRef = doc(db, 'users', editingUser.uid);
       const updates: any = {
+        display_name: newName,
         role: newRole,
-        class: newClass,
-        section: newSection
+        subject: newRole === 'teacher' ? newSubject : null,
+        assigned_classes: newRole === 'teacher' ? newAssignedClasses : [],
+        class_id: newRole === 'student' ? newClassId : null
       };
-      
-      if (newRole === 'teacher') {
-        updates.salary = Number(newSalary);
-      }
 
-      await updateDoc(userRef, updates);
+      const { error } = await supabase
+        .from('users')
+        .update(updates)
+        .eq('id', editingUser.id);
+
+      if (error) throw error;
       setEditingUser(null);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, 'users');
+    } catch (err: any) {
+      alert('حدث خطأ أثناء التحديث: ' + err.message);
     } finally {
       setIsUpdating(false);
     }
   };
 
   const deleteUser = async (id: string, email: string) => {
-    if (email === 'lucfer9834@gmail.com') {
+    if (email === SUPER_ADMIN_EMAIL) {
       alert('لا يمكن حذف الآدمن الأساسي!');
       return;
     }
     if (!confirm('هل أنت متأكد من حذف هذا المستخدم نهائياً؟')) return;
+    
     try {
-      await deleteDoc(doc(db, 'users', id));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, 'users');
+      const { error } = await supabase
+        .from('users')
+        .delete()
+        .eq('id', id);
+      
+      if (error) throw error;
+    } catch (err: any) {
+      alert('حدث خطأ أثناء الحذف: ' + err.message);
     }
   };
 
   const filteredUsers = users.filter(u => 
-    u.displayName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    u.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    u.serialNumber.toString().includes(searchTerm)
+    u.display_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    u.email?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    u.serial_number?.toString().includes(searchTerm)
   );
 
   const roleLabels: { [key: string]: { label: string, color: string } } = {
@@ -103,21 +134,21 @@ export default function AdminView() {
 
   return (
     <div className="min-h-screen bg-[#020617] p-8 space-y-10 font-sans" dir="rtl">
-      <header className="max-w-7xl mx-auto flex items-center justify-between">
+      <header className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-6">
         <div className="flex items-center gap-6">
           <div className="w-16 h-16 bg-amber-500/10 rounded-2xl flex items-center justify-center border border-amber-500/30 shadow-lg shadow-amber-500/10">
             <ShieldCheck size={32} className="text-amber-500" />
           </div>
           <div>
-            <h1 className="text-3xl font-black text-white">لوحة التحكم الإدارية</h1>
-            <p className="text-slate-400">إدارة المستخدمين والصلاحيات المطلقة</p>
+            <h1 className="text-3xl font-black text-white">إدارة النظام (Supabase)</h1>
+            <p className="text-slate-400">التحكم الكامل في المستخدمين والصلاحيات</p>
           </div>
         </div>
-        <div className="relative w-96">
+        <div className="relative w-full md:w-96">
           <Search className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-500" size={20} />
           <input 
             type="text" 
-            placeholder="بحث بالاسم، الإيميل، أو الرقم التسلسلي..."
+            placeholder="بحث بالاسم، الإيميل، أو الرقم..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             className="w-full bg-[#0f172a] border border-slate-800 rounded-2xl py-4 pr-12 pl-6 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all text-white"
@@ -131,8 +162,8 @@ export default function AdminView() {
             <div className="w-12 h-12 border-4 border-amber-500/30 border-t-amber-500 rounded-full animate-spin"></div>
           </div>
         ) : (
-          <div className="bg-[#0f172a] border border-slate-800 rounded-[2.5rem] overflow-hidden shadow-2xl">
-            <table className="w-full text-right border-collapse">
+          <div className="bg-[#0f172a] border border-slate-800 rounded-[2.5rem] overflow-x-auto shadow-2xl">
+            <table className="w-full text-right border-collapse min-w-[800px]">
               <thead>
                 <tr className="bg-slate-900/50 border-b border-slate-800">
                   <th className="p-6 text-xs font-bold text-slate-500 uppercase tracking-widest">الرقم</th>
@@ -144,9 +175,9 @@ export default function AdminView() {
               </thead>
               <tbody className="divide-y divide-slate-800">
                 {filteredUsers.map((user) => (
-                  <tr key={user.uid} className="hover:bg-slate-800/30 transition-colors group">
+                  <tr key={user.id} className="hover:bg-slate-800/30 transition-colors group">
                     <td className="p-6">
-                      <span className="text-lg font-black text-slate-500">#{user.serialNumber}</span>
+                      <span className="text-lg font-black text-slate-500">#{user.serial_number}</span>
                     </td>
                     <td className="p-6">
                       <div className="flex items-center gap-4">
@@ -154,7 +185,7 @@ export default function AdminView() {
                           <Users size={20} />
                         </div>
                         <div>
-                          <p className="font-bold text-white">{user.displayName}</p>
+                          <p className="font-bold text-white">{user.display_name}</p>
                           <p className="text-xs text-slate-500">{user.email}</p>
                         </div>
                       </div>
@@ -167,13 +198,18 @@ export default function AdminView() {
                     <td className="p-6">
                       <div className="space-y-1">
                         {user.role === 'teacher' && (
-                          <p className="text-xs text-amber-500 font-bold flex items-center gap-1">
-                            <DollarSign size={12} /> {user.salary} ريال
-                          </p>
+                          <>
+                            <p className="text-xs text-amber-500 font-bold flex items-center gap-1">
+                              <Briefcase size={12} /> {user.subject || 'لم تحدد المادة'}
+                            </p>
+                            <p className="text-[10px] text-slate-500">
+                              الفصول: {user.assigned_classes?.join(', ') || 'لا يوجد'}
+                            </p>
+                          </>
                         )}
-                        {(user.role === 'student' || user.role === 'teacher') && (
+                        {user.role === 'student' && (
                           <p className="text-xs text-slate-400 flex items-center gap-1">
-                            <BookOpen size={12} /> {user.class || 'لم يحدد'} - {user.section || 'لم يحدد'}
+                            <GraduationCap size={12} /> الفصل: {user.class_id || 'لم يحدد'}
                           </p>
                         )}
                       </div>
@@ -183,18 +219,20 @@ export default function AdminView() {
                         <button 
                           onClick={() => {
                             setEditingUser(user);
+                            setNewName(user.display_name || '');
                             setNewRole(user.role);
-                            setNewSalary(user.salary || 0);
-                            setNewClass(user.class || '');
-                            setNewSection(user.section || '');
+                            setNewSubject(user.subject || '');
+                            setNewAssignedClasses(user.assigned_classes || []);
+                            setNewClassId(user.class_id || '');
                           }}
                           className="p-3 bg-amber-500/10 text-amber-500 rounded-xl hover:bg-amber-500 hover:text-white transition-all"
                         >
                           <Settings size={18} />
                         </button>
                         <button 
-                          onClick={() => deleteUser(user.uid, user.email)}
+                          onClick={() => deleteUser(user.id, user.email)}
                           className="p-3 bg-red-500/10 text-red-500 rounded-xl hover:bg-red-500 hover:text-white transition-all"
+                          disabled={user.email === SUPER_ADMIN_EMAIL}
                         >
                           <Trash2 size={18} />
                         </button>
@@ -223,10 +261,10 @@ export default function AdminView() {
               initial={{ scale: 0.9, opacity: 0 }} 
               animate={{ scale: 1, opacity: 1 }} 
               exit={{ scale: 0.9, opacity: 0 }} 
-              className="relative w-full max-w-xl bg-[#0f172a] border border-slate-800 rounded-[2.5rem] p-10 shadow-2xl"
+              className="relative w-full max-w-xl bg-[#0f172a] border border-slate-800 rounded-[2.5rem] p-10 shadow-2xl overflow-y-auto max-h-[90vh]"
             >
               <div className="flex items-center justify-between mb-8">
-                <h2 className="text-2xl font-black text-white">تعديل صلاحيات المستخدم</h2>
+                <h2 className="text-2xl font-black text-white">تعديل بيانات المستخدم</h2>
                 <button onClick={() => setEditingUser(null)} className="p-2 hover:bg-slate-800 rounded-full transition-colors">
                   <X size={24} />
                 </button>
@@ -234,11 +272,22 @@ export default function AdminView() {
               
               <form onSubmit={handleUpdateUser} className="space-y-6">
                 <div className="space-y-2">
+                  <label className="text-xs font-bold text-slate-500 uppercase tracking-widest">الاسم الكامل</label>
+                  <input 
+                    type="text" 
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-2xl py-4 px-6 focus:outline-none focus:ring-2 focus:ring-amber-500 text-white"
+                  />
+                </div>
+
+                <div className="space-y-2">
                   <label className="text-xs font-bold text-slate-500 uppercase tracking-widest">الرتبة الوظيفية</label>
                   <select 
                     value={newRole}
                     onChange={(e) => setNewRole(e.target.value)}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-2xl py-4 px-6 focus:outline-none focus:ring-2 focus:ring-amber-500 text-white"
+                    disabled={editingUser.email === SUPER_ADMIN_EMAIL}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-2xl py-4 px-6 focus:outline-none focus:ring-2 focus:ring-amber-500 text-white disabled:opacity-50"
                   >
                     <option value="visitor">زائر</option>
                     <option value="student">طالب</option>
@@ -249,42 +298,37 @@ export default function AdminView() {
                 </div>
 
                 {newRole === 'teacher' && (
-                  <div className="space-y-2">
-                    <label className="text-xs font-bold text-slate-500 uppercase tracking-widest">الراتب الشهري</label>
-                    <div className="relative">
-                      <DollarSign className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-500" size={18} />
+                  <>
+                    <div className="space-y-2">
+                      <label className="text-xs font-bold text-slate-500 uppercase tracking-widest">المادة الدراسية</label>
                       <input 
-                        type="number" 
-                        value={newSalary}
-                        onChange={(e) => setNewSalary(Number(e.target.value))}
-                        className="w-full bg-slate-900 border border-slate-700 rounded-2xl py-4 pr-12 pl-6 focus:outline-none focus:ring-2 focus:ring-amber-500 text-white"
+                        type="text" 
+                        value={newSubject}
+                        onChange={(e) => setNewSubject(e.target.value)}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-2xl py-4 px-6 focus:outline-none focus:ring-2 focus:ring-amber-500 text-white"
                       />
                     </div>
-                  </div>
+                    <div className="space-y-2">
+                      <label className="text-xs font-bold text-slate-500 uppercase tracking-widest">الفصول المسندة (مفصولة بفاصلة)</label>
+                      <input 
+                        type="text" 
+                        value={newAssignedClasses.join(', ')}
+                        onChange={(e) => setNewAssignedClasses(e.target.value.split(',').map(s => s.trim()))}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-2xl py-4 px-6 focus:outline-none focus:ring-2 focus:ring-amber-500 text-white"
+                      />
+                    </div>
+                  </>
                 )}
 
-                {(newRole === 'student' || newRole === 'teacher') && (
-                  <div className="grid grid-cols-2 gap-6">
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold text-slate-500 uppercase tracking-widest">المرحلة الدراسية</label>
-                      <input 
-                        type="text" 
-                        value={newClass}
-                        onChange={(e) => setNewClass(e.target.value)}
-                        placeholder="مثلاً: أولى ثانوي"
-                        className="w-full bg-slate-900 border border-slate-700 rounded-2xl py-4 px-6 focus:outline-none focus:ring-2 focus:ring-amber-500 text-white"
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold text-slate-500 uppercase tracking-widest">الفصل</label>
-                      <input 
-                        type="text" 
-                        value={newSection}
-                        onChange={(e) => setNewSection(e.target.value)}
-                        placeholder="مثلاً: فصل 1"
-                        className="w-full bg-slate-900 border border-slate-700 rounded-2xl py-4 px-6 focus:outline-none focus:ring-2 focus:ring-amber-500 text-white"
-                      />
-                    </div>
+                {newRole === 'student' && (
+                  <div className="space-y-2">
+                    <label className="text-xs font-bold text-slate-500 uppercase tracking-widest">معرف الفصل</label>
+                    <input 
+                      type="text" 
+                      value={newClassId}
+                      onChange={(e) => setNewClassId(e.target.value)}
+                      className="w-full bg-slate-900 border border-slate-700 rounded-2xl py-4 px-6 focus:outline-none focus:ring-2 focus:ring-amber-500 text-white"
+                    />
                   </div>
                 )}
 
